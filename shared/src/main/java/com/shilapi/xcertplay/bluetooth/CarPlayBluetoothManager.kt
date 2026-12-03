@@ -15,6 +15,9 @@ object CarPlayBluetoothManager {
                 // USB dongle stack: constructed lazily; enable() is opt-in and
                 // only auto-runs when no other stack exists (see Hybrid).
                 UsbBtBluetoothAdapter(context.applicationContext),
+                // The Geely E01's own stack through its gocsdk daemon; claims support
+                // only on that head unit and only while its SPP listener is up.
+                E01GocsdkBluetoothAdapter(context.applicationContext),
             ).also { instance = it }
         }
     }

@@ -10,6 +10,12 @@ class HybridBluetoothAdapter(
     val android: AndroidBluetoothAdapter,
     /** USB dongle stack; preferred for data channels when plugged in. */
     val usbDongle: UsbBtBluetoothAdapter? = null,
+    /**
+     * The head unit's own stack (Geely E01, via its gocsdk daemon). Preferred over everything when
+     * its SPP listener is up - it is the car's own radio, always powered - and transparently absent
+     * otherwise, so a head unit whose firmware fell back to stock degrades to the next stack.
+     */
+    val gocsdk: E01GocsdkBluetoothAdapter? = null,
 ) : CarPlayBluetooth {
 
     companion object {
@@ -17,9 +23,11 @@ class HybridBluetoothAdapter(
     }
 
     override fun isSupported(): Boolean =
-        hsae.isSupported() || android.isSupported() || usbDongle?.isSupported() == true
+        gocsdk?.isSupported() == true || hsae.isSupported() || android.isSupported() ||
+            usbDongle?.isSupported() == true
 
     override fun isEnabled(): Boolean {
+        if (gocsdk?.isSupported() == true) return gocsdk.isEnabled()
         if (usbDongle?.isSupported() == true) return usbDongle.isEnabled()
         if (hsae.isSupported() && hsae.isEnabled()) return true
         return android.isEnabled()
@@ -27,6 +35,10 @@ class HybridBluetoothAdapter(
 
     override fun enable(): Boolean {
         var ok = false
+        // The car's own daemon has no switch this side owns; it answering at all is its enablement.
+        if (gocsdk?.isSupported() == true) {
+            ok = gocsdk.enable()
+        }
         if (hsae.isSupported()) {
             ok = hsae.enable()
         }
@@ -47,6 +59,7 @@ class HybridBluetoothAdapter(
 
     override fun getAdapterName(): String {
         val parts = mutableListOf<String>()
+        if (gocsdk?.isSupported() == true) parts.add("GOC")
         if (hsae.isSupported()) parts.add("HSAE")
         if (android.isSupported()) parts.add("Android")
         if (usbDongle?.isSupported() == true) parts.add("USB")
@@ -66,6 +79,7 @@ class HybridBluetoothAdapter(
                 if (seen.add(key)) merged.add(device)
             }
         }
+        gocsdk?.let { runCatching { addAll(it.getPairedDevices()) } }
         if (hsae.isSupported()) runCatching { addAll(hsae.getPairedDevices()) }
         runCatching { addAll(android.getPairedDevices()) }
         usbDongle?.let { runCatching { addAll(it.getPairedDevices()) } }
@@ -73,8 +87,10 @@ class HybridBluetoothAdapter(
     }
 
     override fun getConnectedDevice(): CarPlayBluetoothDevice? {
-        // Dongle first: it is the data-capable stack. HSAE may report a
+        // The car's own stack first when it is up: it is the radio the phone pairs with for calls
+        // and media both. Then the dongle - the other data-capable stack; HSAE may report a
         // connected audio-only device that cannot carry iAP2.
+        gocsdk?.let { runCatching { it.getConnectedDevice() } }?.getOrNull()?.let { return it }
         usbDongle?.let { runCatching { it.getConnectedDevice() } }?.getOrNull()?.let { return it }
         android.getConnectedDevice()?.let { return it }
         if (hsae.isSupported()) {
@@ -84,9 +100,11 @@ class HybridBluetoothAdapter(
     }
 
     override fun localAddress(context: Context): String? {
-        // Dongle first: its BD_ADDR is the one the iPhone must pair with for
-        // the data channel. Falling back to HSAE's address would pair the
-        // iPhone to the audio-only module.
+        // Whichever stack will carry the data channel owns the address the iPhone must have paired
+        // with. The car's own radio first, then the dongle; falling back further would pair the
+        // iPhone to a module that cannot serve iAP2.
+        gocsdk?.let { runCatching { it.localAddress(context) } }?.getOrNull()
+            ?.takeIf { !it.isNullOrBlank() }?.let { return it }
         usbDongle?.let { runCatching { it.localAddress(context) } }?.getOrNull()
             ?.takeIf { !it.isNullOrBlank() }?.let { return it }
         if (hsae.isSupported()) {
@@ -98,6 +116,10 @@ class HybridBluetoothAdapter(
     }
 
     override fun openRfcommStream(deviceAddress: String, uuid: String): BlockingDuplexByteStream {
+        val car = gocsdk
+        if (car?.isSupported() == true && car.isEnabled()) {
+            return car.openRfcommStream(deviceAddress, uuid)
+        }
         val dongle = usbDongle
         if (dongle?.isSupported() == true) {
             if (!dongle.isEnabled()) throw java.io.IOException("USB Bluetooth not enabled")
